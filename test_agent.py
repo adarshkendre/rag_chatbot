@@ -91,6 +91,9 @@ class AgentSmokeTests(unittest.TestCase):
             [tool["function"]["name"] for tool in completions.create.call_args_list[0].kwargs["tools"]],
             ["get_order", "search_policy"],
         )
+        for api_call in completions.create.call_args_list:
+            self.assertIn("tools", api_call.kwargs)
+            self.assertNotIn("response_format", api_call.kwargs)
         fake_openai.OpenAI.assert_called_once_with(
             api_key="test-key",
             base_url="https://api.groq.com/openai/v1",
@@ -152,6 +155,33 @@ class AgentSmokeTests(unittest.TestCase):
         self.assertIn("llama-3.1-8b-instant", result.answer)
         self.assertIn("No mock fallback was used", result.answer)
         self.assertFalse(result.tool_trace)
+
+    def test_live_400_includes_provider_error_detail(self):
+        class FakeOpenAIError(Exception):
+            status_code = 400
+
+        fake_dotenv = types.ModuleType("dotenv")
+        fake_dotenv.load_dotenv = Mock()
+        fake_openai = types.ModuleType("openai")
+        fake_openai.OpenAIError = FakeOpenAIError
+        fake_client = types.SimpleNamespace(
+            chat=types.SimpleNamespace(
+                completions=types.SimpleNamespace(
+                    create=Mock(side_effect=FakeOpenAIError("Invalid response_format"))
+                )
+            )
+        )
+        fake_openai.OpenAI = Mock(return_value=fake_client)
+        with patch.dict(
+            "os.environ",
+            {"GROQ_API_KEY": "test-key", "GROQ_MODEL": "openai/gpt-oss-20b"},
+            clear=True,
+        ):
+            with patch.dict(sys.modules, {"dotenv": fake_dotenv, "openai": fake_openai}):
+                result = run_agent("Hello", "live")
+        self.assertIn("HTTP 400", result.answer)
+        self.assertIn("Invalid response_format", result.answer)
+        self.assertIn("No mock fallback was used", result.answer)
 
 
 if __name__ == "__main__":

@@ -423,7 +423,6 @@ def _live_agent(question: str) -> AgentResult:
                 messages=messages,
                 tools=TOOL_SCHEMAS,
                 tool_choice="auto",
-                response_format={"type": "json_object"},
             )
             message = response.choices[0].message
             if not message.tool_calls:
@@ -474,6 +473,14 @@ def _live_agent(question: str) -> AgentResult:
             answer = (
                 f"Groq rejected the request (HTTP {status_code}). Verify the API key and account "
                 "access without sharing the key. No mock fallback was used."
+            )
+        elif status_code == 400:
+            detail = getattr(error, "message", None)
+            if not isinstance(detail, str) or not detail.strip():
+                detail = str(error) or error_type
+            answer = (
+                f"Groq rejected the request (HTTP 400): {detail} "
+                "Check the configured model and request options. No mock fallback was used."
             )
         else:
             answer = (
