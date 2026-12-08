@@ -4,4 +4,7 @@ venv/
 __pycache__/
 .pytest_cache/
 *.py[cod]
+cartcare.sqlite3
+cartcare.sqlite3-shm
+cartcare.sqlite3-wal
 test_api.py

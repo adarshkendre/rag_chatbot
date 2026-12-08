@@ -6,6 +6,7 @@ from unittest.mock import Mock, patch
 
 from agent import _apply_guardrails, dispatch_tool, run_agent, validate_citations
 from benchmark import evaluate
+from tools import search_policy_candidates
 
 
 class AgentSmokeTests(unittest.TestCase):
@@ -42,12 +43,35 @@ class AgentSmokeTests(unittest.TestCase):
         ]
         self.assertEqual(validate_citations(["RET-01", "SHIP-01", "MADE-UP"], trace), ["SHIP-01"])
 
+    def test_keyword_and_bm25_retrievers_rank_policy_clauses(self):
+        for method in ("keyword", "bm25"):
+            result = search_policy_candidates(
+                "standard returns within seven days",
+                limit=3,
+                method=method,
+            )
+            self.assertEqual(result[0]["id"], "RET-01")
+        self.assertEqual(search_policy_candidates("qzxv", method="bm25"), [])
+
     def test_policy_question_without_model_tool_call_uses_local_evidence(self):
         result = _apply_guardrails("What is the return policy?", "Refunds are always approved.", [], [])
         self.assertEqual([call["tool"] for call in result.tool_trace], ["search_policy"])
         self.assertIn("7 days", result.answer)
         self.assertNotIn("always approved", result.answer)
         self.assertEqual(result.citations, ["RET-01"])
+
+    def test_order_question_without_id_ignores_irrelevant_policy_no_match(self):
+        trace = [
+            {
+                "tool": "search_policy",
+                "arguments": {"query": "tracking order missing order ID"},
+                "success": True,
+                "result": "no_match",
+            },
+        ]
+        result = _apply_guardrails("Where is my order?", "No matching policy.", [], trace)
+        self.assertIn("Please provide your order ID", result.answer)
+        self.assertFalse(result.citations)
 
     def test_live_native_tool_call_uses_dispatch_and_eta_guardrail(self):
         tool_call = types.SimpleNamespace(
@@ -100,6 +124,39 @@ class AgentSmokeTests(unittest.TestCase):
             timeout=20.0,
             max_retries=0,
         )
+
+    def test_live_accepts_plain_text_final_response_without_json_tool_call(self):
+        response = types.SimpleNamespace(
+            choices=[
+                types.SimpleNamespace(
+                    message=types.SimpleNamespace(
+                        tool_calls=None,
+                        content="Hello! I can help with orders and return policies.",
+                    )
+                )
+            ]
+        )
+        completions = types.SimpleNamespace(create=Mock(return_value=response))
+        fake_client = types.SimpleNamespace(chat=types.SimpleNamespace(completions=completions))
+        fake_openai = types.ModuleType("openai")
+        fake_openai.OpenAI = Mock(return_value=fake_client)
+        fake_openai.OpenAIError = RuntimeError
+        fake_dotenv = types.ModuleType("dotenv")
+        fake_dotenv.load_dotenv = Mock()
+        with patch.dict(
+            "os.environ",
+            {"GROQ_API_KEY": "test-key", "GROQ_MODEL": "openai/gpt-oss-20b"},
+            clear=True,
+        ):
+            with patch.dict(sys.modules, {"openai": fake_openai, "dotenv": fake_dotenv}):
+                result = run_agent("Hello!", "live")
+
+        self.assertEqual(result.answer, "Hello! I can help with orders and return policies.")
+        system_prompt = completions.create.call_args.kwargs["messages"][0]["content"]
+        self.assertIn("respond with a", system_prompt)
+        self.assertIn("plain-text answer", system_prompt)
+        self.assertNotIn("Return a JSON object", system_prompt)
+        self.assertNotIn("response_format", completions.create.call_args.kwargs)
 
     def test_mock_benchmark_has_separate_smokes_and_other_cases(self):
         report = evaluate(mode="mock")

@@ -1,6 +1,6 @@
-# CartCare AI MVP
+# CartCare AI
 
-A local e-commerce support demo using synthetic data from `fixtures.py`. Live mode uses Groq's OpenAI-compatible API with native tool calling; offline mock mode is a deterministic rules-based demo, **not an LLM**. The app never places orders, issues refunds, contacts a human, or creates tickets. A review badge only flags a case locally.
+A local e-commerce support prototype with customer accounts, synthetic order lookup, policy citations, and a confirmed return-request workflow. It includes a deterministic offline mode and an optional Groq-powered interpretation/explanation mode.
 
 ## Setup
 
@@ -12,66 +12,77 @@ python -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-For live mode, create or update the ignored local `.env` file with:
+For live mode, create the ignored local `.env` file:
 
 ```dotenv
 GROQ_MODEL=openai/gpt-oss-20b
 GROQ_API_KEY=your_groq_api_key
 ```
 
-The app loads these values with `python-dotenv`; the model defaults to `openai/gpt-oss-20b`. The previous `llama-3.1-8b-instant` model was shut down for free/developer accounts on August 16, 2026. Alternatively, set the variables in the process environment. Never commit `.env` or print the key; `.gitignore` excludes it. A live call uses Groq and may incur provider usage; it is not needed for tests or demos. Missing credentials/dependencies produce an explicit unavailable result, never a silent mock response.
+Never commit or share the key. Live requests use Groq and may incur provider usage. The return interpreter/explainer uses JSON mode without tools; the general support agent uses tool calling without JSON mode.
 
-## Run
+## Run the demo
 
 ```powershell
-.\.venv\Scripts\python.exe main.py --mode mock --demo order
-.\.venv\Scripts\python.exe main.py --mode mock --demo policy
-.\.venv\Scripts\python.exe main.py --mode mock --demo damage
-.\.venv\Scripts\python.exe main.py --mode live --question "Where is order #1043?"
 .\.venv\Scripts\python.exe -m streamlit run app.py
 ```
 
-The UI lets you select offline mock versus live LLM, presents the answer and policy citations, flags human review, and expands the tool calls and returned evidence. It includes the three smoke prompts.
-If live mode reports that it cannot import `openai`, invoke the command with the project `.venv` Python as shown above, or install `requirements.txt` into the same interpreter used to run `main.py`.
-If Groq returns HTTP 404, verify that `GROQ_MODEL` is an active model available to your account using [Groq's model catalog](https://console.groq.com/docs/models). HTTP 401/403 indicates a credential or account-access problem; never paste the API key into chat or logs.
+Create a local account with a 3-32 character username and a password of at least 12 characters. The password is stored as a salted PBKDF2 hash. Each account receives its own synthetic copies of:
 
-## Tests and benchmark
+- `#1842`: one T-shirt, delivered yesterday; wrong-size return can be requested within the standard window.
+- `#1843`: two items, delivered yesterday; the agent asks which item before continuing.
+- `#1844`: earbuds delivered 10 days ago; the out-of-window request is recorded for human review.
+
+Eligible requests are created only after the customer clicks **Confirm return request**. Confirmation retries return the same request ID. The local `cartcare.sqlite3` database stores accounts, orders, return requests, and escalations and is excluded from version control.
+
+Authentication is intended for a local portfolio demo, not production identity/security: there is no password reset, rate limiting, HTTPS deployment configuration, or account recovery. All seeded order data is synthetic. Escalations are stored locally; they do not contact a human.
+
+## Tests and benchmarks
 
 ```powershell
-python -m unittest -v
-python benchmark.py --mode mock
+.\.venv\Scripts\python.exe -m unittest -v
+.\.venv\Scripts\python.exe benchmark.py --mode mock
+.\.venv\Scripts\python.exe benchmark_workflow.py --mode mock --summary-only
 ```
 
-Live benchmark execution is opt-in and can incur provider charges: `python benchmark.py --mode live`. No live result is claimed unless that command was actually run with a configured provider.
+`benchmark.py` is the original 25-case support regression set. `heldout_cases.py` contains a separate 80-case return-workflow evaluation set spanning Hinglish, typo/paraphrase variation, missing order/reason, multi-item clarification, expired returns, and account ownership. Expected labels are evaluated in Python and are not sent as LLM input.
 
-The benchmark has three smoke cases and 22 other cases. Expected facts, citations, escalation labels, and tool paths are held in `benchmark.py` and are never included in the agent prompt. Factual correctness is the fraction of cases containing every expected factual phrase in the final answer; citation correctness is the fraction whose returned citation-ID set exactly matches expectations. Escalation precision is TP/(TP+FP) and recall is TP/(TP+FN), with `None` when the denominator is zero. Tool-selection accuracy is reported separately. These are small, phrase-based checks, not human-judged semantic scores. Mock and live runs are reported separately.
+The workflow report includes:
 
-### Observed local results (2026-12-06)
+- End-to-end task success: correct clarification/decision, policy ID, and expected database action.
+- Escalation precision/recall with TP, FP, and FN counts.
+- Exact policy-clause/citation inclusion in final responses.
+- Confirmation/idempotency and authorization-denial checks.
+- Local end-to-end p50/p95 latency (mock mode; includes local SQLite work, excludes Streamlit rendering and Groq).
+- Retrieval Recall@3 and MRR for the current keyword ranker versus BM25.
 
-- Baseline `python -m pytest -q`: no tests existed (`no tests ran`, exit code 5).
-- `python -m unittest -v`: passed, 11 tests.
-- `python -m py_compile agent.py main.py app.py benchmark.py test_agent.py`: passed.
-- All three `python main.py --mode mock --demo ...` commands: passed; returned the requested order-only, RET-01 policy-only, and order-plus-policy/review traces.
-- Streamlit `/_stcore/health`: HTTP 200, body `ok`.
-- Offline mock benchmark: smoke (3 cases): factual 1.00, citation 1.00, escalation precision 1.00, recall 1.00, tool selection 1.00. Other cases (22): the same 1.00 scores.
-- These are development/mock phrase-check results, not held-out or live-model performance. Live model: **not run**; no paid provider call was made.
+### Observed offline results (2026-12-07)
 
-## Agent flow and boundaries
+- Unit tests: **24 passed**.
+- Held-out workflow suite: **80/80 task successes** in deterministic mock mode.
+- Escalations: **20 TP, 0 FP, 0 FN**; precision **1.00**, recall **1.00**.
+- Answer grounding: **70/70** applicable cases included the exact policy clause and citation.
+- Safeguards: **50/50** confirmed return retries reused the original request ID; **20/20** exception cases stored escalation context; **10/10** cross-customer order probes were denied.
+- Policy retrieval: 10 queries against 2 clauses. Keyword baseline top-1 accuracy **0.90**, Recall@3 **1.00**, MRR **0.95**; BM25 top-1 **0.80**, Recall@3 **1.00**, MRR **0.90**. This tiny corpus shows no reason to add embeddings/hybrid retrieval yet.
+- Local workflow latency: **7.8 ms mean / 8.4 ms p50 / 9.8 ms p95** in one 80-case offline run. This is not live-provider or production service latency.
+- Live Groq held-out metrics: **not run**.
 
-1. The selected mode is explicit (`mock` or `live`).
-2. The live provider may request only `get_order(order_id)` and `search_policy(query)`. Python validates names, argument shape, content and length, dispatches against local fixtures, and limits tool rounds.
-3. Tool outputs are returned as data. The answer can cite only policy IDs returned by successful policy calls; unsupported IDs are removed.
-4. Code-level guardrails keep missing ETAs unknown, disallow refund/ticket execution, and flag explicit human requests and unclear damage exceptions.
-5. The structured result contains the answer, citations, review state/reason, and tool trace (calls and evidence only, no private model reasoning).
+The 80-case set is repository-visible and was used while refining the deterministic parser; it is therefore a development evaluation set, not a pristine blind holdout. It is not statistically representative. Keyword retrieval is evaluated on only two policy clauses, so the retrieval scores should not be generalized.
 
-## 90-second demo walkthrough
+### Optional live benchmark
 
-- **0:00–0:15** Start `streamlit run app.py`; point out the mode selector and choose **Offline mock (deterministic demo)**. Explain that this mode is not a live model.
-- **0:15–0:35** Click “Order #1043 kab aayega?” Show the order lookup, “in transit,” and that no ETA is available rather than guessed.
-- **0:35–0:55** Click “Return window kitni hai?” Show the exact 7-day policy text and `RET-01` citation; expand the trace to show the returned evidence.
-- **0:55–1:20** Click “Order #1042 damaged aaya. Refund milega?” Show delivery eight days before the fixed demo date (2026-12-05), the standard window having passed, the explicit human-review flag, and that no refund or ticket was created.
-- **1:20–1:30** Point to the live-mode option and explain that it requires a configured Groq key; do not claim a live run unless one was performed.
+Live mode requires explicit acknowledgement because it makes provider requests:
 
-## Limitations
+```powershell
+.\.venv\Scripts\python.exe benchmark_workflow.py --mode live --confirm-live --summary-only
+```
 
-Small keyword-based policy lookup; synthetic orders only; deterministic mock is not an LLM; no account or Shopify integration; no persistence; no human-contact or ticket system; phrase-based benchmark; live provider behavior was not verified unless explicitly reported by an actual live run.
+The full workflow suite can make roughly 180 model calls, plus 10 default latency samples (5 policy-only and 5 tool-using). Use `--limit N` and `--live-latency-samples N` to reduce requests. Do not run until the model/key are configured and the request volume is acceptable. The report separates live p50/p95 and API error rates for policy-only versus tool-using prompts.
+
+## Architecture and boundaries
+
+- Python owns order authorization, date-window eligibility, confirmation, request IDs, idempotency, and escalation persistence.
+- Groq interprets the return message and explains the backend decision in live mode; those structured-output calls contain no tools. The backend validates the interpreted fields and remains authoritative for eligibility.
+- General Q&A retains the constrained `get_order` and `search_policy` tools. When invoked from the app, order lookup is scoped to the signed-in customer.
+- The current policy retriever is keyword-based; BM25 is an offline comparator only. Embeddings/hybrid retrieval are deferred until a larger corpus and benchmark indicate a real retrieval gap.
+- No refunds, shipping changes, external tickets, or human contact are executed.
